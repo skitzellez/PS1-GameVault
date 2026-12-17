@@ -50,6 +50,7 @@
 #include <gamingdeviceinformation.h>
 #include "common/progress_callback.h"
 #include "common/small_string.h"
+#include "common/string_util.h"
 
 #include <condition_variable>
 #include <deque>
@@ -1074,9 +1075,14 @@ struct App : implements<App, IFrameworkViewSource, IFrameworkView>
       }
     }
 
-    std::string gamePath = filePath.str();
-    if (!gamePath.empty() && gamePath != "")
+    BootGame(filePath.str());
+  }
+
+  void BootGame(std::string gamePath)
+  {
+    if (!gamePath.empty())
     {
+      INFO_LOG("GV: starting {} (launchOnExit {})", gamePath, winrt::to_string(m_launchOnExit));
       SystemBootParameters params;
       params.filename = gamePath;
       WinRTHost::s_exit_when_game_closes.store(!m_launchOnExit.empty(), std::memory_order_release);
@@ -1119,6 +1125,19 @@ struct App : implements<App, IFrameworkViewSource, IFrameworkView>
 
     // the rest of initialization happens on the CPU thread.
     WinRTHost::StartCPUThread();
+
+    // GV test hook: LocalState\gv_boot.txt holds a game path (first line); it is read once and deleted.
+    {
+      const std::string boot_file = Path::Combine(EmuFolders::DataRoot, "gv_boot.txt");
+      if (std::optional<std::string> boot = FileSystem::ReadFileToString(boot_file.c_str()); boot.has_value())
+      {
+        ::DeleteFileW(StringUtil::UTF8StringToWideString(boot_file).c_str());
+        std::string line = boot->substr(0, boot->find_first_of("\r\n"));
+        if (!line.empty() && !Path::IsAbsolute(line))
+          line = Path::Combine(EmuFolders::DataRoot, line);
+        BootGame(std::move(line));
+      }
+    }
 
     // previously, when running on Windows, the emulator would run at 1080p stretched no matter what.
     // now, when running on Windows, it will automatically enter fullscreen and dynamically size the
