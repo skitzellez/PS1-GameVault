@@ -44,10 +44,18 @@
 #include "win32_key_names.h"
 
 
-// Entrypoint into the emulator
-#include "nogui_host.h"
-#include "winrt_nogui_platform.h"
-#include <util/imgui_fullscreen.h>
+#include "util/imgui_fullscreen.h"
+#include "util/gpu_device.h"
+#include "core/bus.h"
+#include <gamingdeviceinformation.h>
+#include "common/progress_callback.h"
+#include "common/small_string.h"
+
+#include <condition_variable>
+#include <deque>
+#include <iomanip>
+#include <mutex>
+#include <sstream>
 
 Log_SetChannel(App);
 
@@ -64,12 +72,11 @@ using namespace winrt::Windows::UI::Composition;
 static constexpr u32 SETTINGS_VERSION = 3;
 static constexpr auto CPU_THREAD_POLL_INTERVAL = std::chrono::milliseconds(8); // how often we'll poll controllers when paused
 
-std::unique_ptr<NoGUIPlatform> g_nogui_window;
 
 namespace WinRTHost {
 // this sucks. a necessary evil, i suppose...
 // why couldn't they have just stuck with fullscreen.h?
-class AsyncOpProgressCallback final : public BaseProgressCallback
+class AsyncOpProgressCallback final : public ProgressCallback
 {
 public:
   AsyncOpProgressCallback(std::string name);
@@ -81,19 +88,19 @@ public:
   void PopState() override;
 
   void SetCancellable(bool cancellable) override;
-  void SetTitle(const char* title) override;
-  void SetStatusText(const char* text) override;
+  void SetTitle(const std::string_view title) override;
+  void SetStatusText(const std::string_view text) override;
   void SetProgressRange(u32 range) override;
   void SetProgressValue(u32 value) override;
 
-  void DisplayError(const char* message) override;
-  void DisplayWarning(const char* message) override;
-  void DisplayInformation(const char* message) override;
-  void DisplayDebugMessage(const char* message) override;
+  void DisplayError(const std::string_view message) override;
+  void DisplayWarning(const std::string_view message) override;
+  void DisplayInformation(const std::string_view message) override;
+  void DisplayDebugMessage(const std::string_view message) override;
 
-  void ModalError(const char* message) override;
-  bool ModalConfirmation(const char* message) override;
-  void ModalInformation(const char* message) override;
+  void ModalError(const std::string_view message) override;
+  bool ModalConfirmation(const std::string_view message) override;
+  void ModalInformation(const std::string_view message) override;
 
   void SetCancelled();
 
@@ -204,7 +211,7 @@ bool WinRTHost::InitializeConfig()
   // TODO: Might need thise
   std::string settings_filename = Path::Combine(EmuFolders::DataRoot, "settings.ini");
 
-  Log_InfoPrintf("Loading config from %s.", settings_filename.c_str());
+  INFO_LOG("Loading config from {}.", settings_filename);
   s_base_settings_interface = std::make_unique<INISettingsInterface>(std::move(settings_filename));
   Host::Internal::SetBaseSettingsLayer(s_base_settings_interface.get());
 
@@ -240,12 +247,6 @@ bool WinRTHost::InitializeConfig()
   EmuFolders::LoadConfig(*s_base_settings_interface.get());
   EmuFolders::EnsureFoldersExist();
 
-  // We need to create the console window early, otherwise it appears behind the main window.
-  if (!Log::IsConsoleOutputEnabled() &&
-      s_base_settings_interface->GetBoolValue("Logging", "LogToConsole", Settings::DEFAULT_LOG_TO_CONSOLE))
-  {
-    Log::SetConsoleOutputParams(true, s_base_settings_interface->GetBoolValue("Logging", "LogTimestamps", true));
-  }
 
   return true;
 }
@@ -282,7 +283,7 @@ std::optional<WindowInfo> WinRTHost::GetPlatformWindowInfo()
       wi.surface_width = width;
       wi.surface_height = height;
       wi.surface_scale = 1.0f;
-      wi.type = WindowInfo::Type::Win32;
+      wi.type = WindowInfo::Type::WINRT;
       wi.window_handle = reinterpret_cast<void*>(winrt::get_abi(*s_corewind));
     }
     else
@@ -297,7 +298,7 @@ void WinRTHost::SaveSettings()
 {
     auto lock = Host::GetSettingsLock();
     if (!s_base_settings_interface->Save())
-      Log_ErrorPrintf("Failed to save settings.");
+      ERROR_LOG("Failed to save settings.");
 }
 
 void WinRTHost::StartCPUThread()
@@ -321,8 +322,11 @@ void WinRTHost::StopCPUThread()
 void WinRTHost::ProcessPlatformWindowResize(s32 width, s32 height, float scale)
 {
   Host::RunOnCPUThread([width, height, scale]() {
+    if (!g_gpu_device)
+      return;
     g_gpu_device->ResizeWindow(width, height, scale);
-    ImGuiManager::WindowResized();
+    ImGuiManager::WindowResized(static_cast<float>(g_gpu_device->GetWindowWidth()),
+                                static_cast<float>(g_gpu_device->GetWindowHeight()));
     ::System::HostDisplayResized();
   });
 }
@@ -333,11 +337,18 @@ void WinRTHost::CPUThreadEntryPoint()
     Threading::SetNameOfCurrentThread("CPU Thread");
 
     // input source setup must happen on emu thread
-    ::System::Internal::ProcessStartup();
-
+    Error startup_error;
+    if (!::System::Internal::ProcessStartup(&startup_error))
+    {
+      ERROR_LOG("ProcessStartup() failed: {}", startup_error.GetDescription());
+      s_running.store(false, std::memory_order_release);
+      return;
+    }
 
     // start the fullscreen UI and get it going
-    if (Host::CreateGPUDevice(Settings::GetRenderAPIForRenderer(g_settings.gpu_renderer)) && FullscreenUI::Initialize())
+    Error gpu_error;
+    if (Host::CreateGPUDevice(Settings::GetRenderAPIForRenderer(g_settings.gpu_renderer), &gpu_error) &&
+        FullscreenUI::Initialize())
     {
       // kick a game list refresh if we're not in batch mode
       if (!InBatchMode())
@@ -371,9 +382,12 @@ void WinRTHost::CPUThreadMainLoop()
 
       Host::PumpMessagesOnCPUThread();
       ::System::Internal::IdlePollUpdate();
-      ::System::PresentDisplay(false);
-      if (!g_gpu_device->IsVSyncActive()) // stenzek still hasn't updated this on his own NoGUI host. lmao?
-        g_gpu_device->ThrottlePresentation();
+      if (g_gpu_device)
+      {
+        ::System::PresentDisplay(false, false);
+        if (!g_gpu_device->IsVSyncModeBlocking())
+          g_gpu_device->ThrottlePresentation();
+      }
     }
 }
 
@@ -475,43 +489,47 @@ void Host::CancelGameListRefresh()
 }
 
 // Host impls
-void Host::ReportFatalError(const std::string_view& title, const std::string_view& message)
+void Host::ReportFatalError(std::string_view title, std::string_view message)
 {
-  Log_ErrorPrintf("ReportFatalError: %.*s", static_cast<int>(message.size()), message.data());
+  ERROR_LOG("ReportFatalError: {}", message);
   abort();
 }
 
-void Host::ReportErrorAsync(const std::string_view& title, const std::string_view& message)
+void Host::ReportErrorAsync(std::string_view title, std::string_view message)
 {
   if (!title.empty() && !message.empty())
   {
-    Log_ErrorPrintf("ReportErrorAsync: %.*s: %.*s", static_cast<int>(title.size()), title.data(),
-                    static_cast<int>(message.size()), message.data());
+    ERROR_LOG("ReportErrorAsync: {}: {}", title, message);
   }
   else if (!message.empty())
   {
-    Log_ErrorPrintf("ReportErrorAsync: %.*s", static_cast<int>(message.size()), message.data());
+    ERROR_LOG("ReportErrorAsync: {}", message);
   }
+
+  // Show it on screen too, so players can see why something failed.
+  if (!message.empty())
+    Host::AddIconOSDMessage("uwp_error", ICON_FA_EXCLAMATION_TRIANGLE,
+                            title.empty() ? std::string(message) : fmt::format("{}: {}", title, message),
+                            Host::OSD_ERROR_DURATION);
 }
 
-bool Host::ConfirmMessage(const std::string_view& title, const std::string_view& message)
+bool Host::ConfirmMessage(std::string_view title, std::string_view message)
 {
   if (!title.empty() && !message.empty())
   {
-    Log_ErrorPrintf("ConfirmMessage: %.*s: %.*s", static_cast<int>(title.size()), title.data(),
-                    static_cast<int>(message.size()), message.data());
+    ERROR_LOG("ConfirmMessage: {}: {}", title, message);
   }
   else if (!message.empty())
   {
-    Log_ErrorPrintf("ConfirmMessage: %.*s", static_cast<int>(message.size()), message.data());
+    ERROR_LOG("ConfirmMessage: {}", message);
   }
 
   return true;
 }
 
-void Host::ReportDebuggerMessage(const std::string_view& message)
+void Host::ReportDebuggerMessage(std::string_view message)
 {
-  Log_ErrorPrintf("ReportDebuggerMessage: %.*s", static_cast<int>(message.size()), message.data());
+  ERROR_LOG("ReportDebuggerMessage: {}", message);
 }
 
 std::span<const std::pair<const char*, const char*>> Host::GetAvailableLanguageList()
@@ -528,19 +546,19 @@ void Host::AddFixedInputBindings(SettingsInterface& si)
 {
 }
 
-void Host::OnInputDeviceConnected(const std::string_view& identifier, const std::string_view& device_name)
+void Host::OnInputDeviceConnected(std::string_view identifier, std::string_view device_name)
 {
   Host::AddIconOSDMessage(fmt::format("InputDeviceConnected-{}", identifier), ICON_FA_GAMEPAD,
                           fmt::format("Controller {0} ({1}) connected.", device_name, identifier), 10.0f);
 }
 
-void Host::OnInputDeviceDisconnected(const std::string_view& identifier)
+void Host::OnInputDeviceDisconnected(InputBindingKey key, std::string_view identifier)
 {
   Host::AddIconOSDMessage(fmt::format("InputDeviceConnected-{}", identifier), ICON_FA_GAMEPAD,
                           fmt::format("Controller {} disconnected.", identifier), 10.0f);
 }
 
-s32 Host::Internal::GetTranslatedStringImpl(const std::string_view& context, const std::string_view& msg, char* tbuf,
+s32 Host::Internal::GetTranslatedStringImpl(std::string_view context, std::string_view msg, char* tbuf,
                                             size_t tbuf_space)
 {
   if (msg.size() > tbuf_space)
@@ -552,12 +570,37 @@ s32 Host::Internal::GetTranslatedStringImpl(const std::string_view& context, con
   return static_cast<s32>(msg.size());
 }
 
-std::optional<std::vector<u8>> Host::ReadResourceFile(std::string_view filename, bool allow_override)
+std::string Host::TranslatePluralToString(const char* context, const char* msg, const char* disambiguation, int count)
+{
+  TinyString count_str = TinyString::from_format("{}", count);
+
+  std::string ret(msg);
+  for (;;)
+  {
+    std::string::size_type pos = ret.find("%n");
+    if (pos == std::string::npos)
+      break;
+
+    ret.replace(pos, 2, count_str.view());
+  }
+
+  return ret;
+}
+
+SmallString Host::TranslatePluralToSmallString(const char* context, const char* msg, const char* disambiguation,
+                                               int count)
+{
+  SmallString ret(msg);
+  ret.replace("%n", TinyString::from_format("{}", count));
+  return ret;
+}
+
+std::optional<DynamicHeapArray<u8>> Host::ReadResourceFile(std::string_view filename, bool allow_override)
 {
   const std::string path = WinRTHost::GetResourcePath(filename, allow_override);
-  std::optional<std::vector<u8>> ret(FileSystem::ReadBinaryFile(path.c_str()));
+  std::optional<DynamicHeapArray<u8>> ret(FileSystem::ReadBinaryFile(path.c_str()));
   if (!ret.has_value())
-    Log_ErrorPrintf("Failed to read resource file '%s'", filename);
+    ERROR_LOG("Failed to read resource file '{}'", filename);
   return ret;
 }
 
@@ -572,7 +615,7 @@ std::optional<std::string> Host::ReadResourceFileToString(std::string_view filen
   const std::string path = WinRTHost::GetResourcePath(filename, allow_override);
   std::optional<std::string> ret(FileSystem::ReadFileToString(path.c_str()));
   if (!ret.has_value())
-    Log_ErrorPrintf("Failed to read resource file to string '%s'", filename);
+    ERROR_LOG("Failed to read resource file to string '{}'", filename);
   return ret;
 }
 
@@ -582,7 +625,7 @@ std::optional<std::time_t> Host::GetResourceFileTimestamp(std::string_view filen
   FILESYSTEM_STAT_DATA sd;
   if (!FileSystem::StatFile(path.c_str(), &sd))
   {
-    Log_ErrorPrintf("Failed to stat resource file '%s'", filename);
+    ERROR_LOG("Failed to stat resource file '{}'", filename);
     return std::nullopt;
   }
 
@@ -625,7 +668,15 @@ void Host::OnIdleStateChanged()
 {
 }
 
-void Host::BeginPresentFrame()
+void Host::FrameDone()
+{
+}
+
+void Host::OnMediaCaptureStarted()
+{
+}
+
+void Host::OnMediaCaptureStopped()
 {
 }
 
@@ -634,7 +685,7 @@ void Host::RequestResizeHostDisplay(s32 width, s32 height)
 
 }
 
-void Host::OpenURL(const std::string_view& url)
+void Host::OpenURL(std::string_view url)
 {
     // opening links as of current is not really possible since LaunchUriAsync hates me.
     // why? no idea! doesn't work even if i run it on the UI thread!
@@ -644,7 +695,7 @@ void Host::OpenURL(const std::string_view& url)
     // doesn't explain, so we're back to a no-op. damn you microsoft and your awful awful async garbage
 }
 
-bool Host::CopyTextToClipboard(const std::string_view& text)
+bool Host::CopyTextToClipboard(std::string_view text)
 {
   return false;
 }
@@ -656,8 +707,7 @@ void Host::OnPerformanceCountersUpdated()
 
 void Host::OnGameChanged(const std::string& disc_path, const std::string& game_serial, const std::string& game_name)
 {
-  Log_VerbosePrintf("Host::OnGameChanged(\"%s\", \"%s\", \"%s\")", disc_path.c_str(), game_serial.c_str(),
-                    game_name.c_str());
+  VERBOSE_LOG("Host::OnGameChanged(\"{}\", \"{}\", \"{}\")", disc_path, game_serial, game_name);
 }
 
 void Host::OnAchievementsLoginRequested(Achievements::LoginRequestReason reason)
@@ -738,16 +788,34 @@ void Host::OnCoverDownloaderOpenRequested()
     // no-op
 }
 
+bool Host::ShouldPreferHostFileSelector()
+{
+  return false;
+}
+
+void Host::OpenHostFileSelectorAsync(std::string_view title, bool select_directory, FileSelectorCallback callback,
+                                     FileSelectorFilters filters /* = FileSelectorFilters() */,
+                                     std::string_view initial_directory /* = std::string_view() */)
+{
+  callback(std::string());
+}
+
 std::optional<WindowInfo> Host::GetTopLevelWindowInfo()
 {
   return WinRTHost::GetPlatformWindowInfo();
 }
 
-void Host::RequestExit(bool allow_confirm)
+void Host::RequestExitBigPicture()
+{
+  // Big Picture is the only UI on Xbox: leaving it means leaving the app.
+  Host::RequestExitApplication(g_settings.save_state_on_exit);
+}
+
+void Host::RequestExitApplication(bool save_state_if_running)
 {
   if (::System::IsValid())
   {
-    Host::RunOnCPUThread([]() { ::System::ShutdownSystem(g_settings.save_state_on_exit); });
+    Host::RunOnCPUThread([save_state_if_running]() { ::System::ShutdownSystem(save_state_if_running); });
   }
 
   // clear the running flag, this'll break out of the main CPU loop once the VM is shutdown.
@@ -762,7 +830,7 @@ void Host::RequestSystemShutdown(bool allow_confirm, bool save_state)
   }
 }
 
-std::optional<u32> InputManager::ConvertHostKeyboardStringToCode(const std::string_view& str)
+std::optional<u32> InputManager::ConvertHostKeyboardStringToCode(std::string_view str)
 {
   std::optional<DWORD> converted(Win32KeyNames::GetKeyCodeForName(str));
   return converted.has_value() ? std::optional<u32>(static_cast<u32>(converted.value())) : std::nullopt;
@@ -781,7 +849,7 @@ const char* InputManager::ConvertHostKeyboardCodeToIcon(u32 code)
 }
 
 WinRTHost::AsyncOpProgressCallback::AsyncOpProgressCallback(std::string name)
-  : BaseProgressCallback(), m_name(std::move(name))
+  : ProgressCallback(), m_name(std::move(name))
 {
   ImGuiFullscreen::OpenBackgroundProgressDialog(m_name.c_str(), "", 0, 100, 0);
 }
@@ -793,29 +861,29 @@ WinRTHost::AsyncOpProgressCallback::~AsyncOpProgressCallback()
 
 void WinRTHost::AsyncOpProgressCallback::PushState()
 {
-  BaseProgressCallback::PushState();
+  ProgressCallback::PushState();
 }
 
 void WinRTHost::AsyncOpProgressCallback::PopState()
 {
-  BaseProgressCallback::PopState();
+  ProgressCallback::PopState();
   Redraw(true);
 }
 
 void WinRTHost::AsyncOpProgressCallback::SetCancellable(bool cancellable)
 {
-  BaseProgressCallback::SetCancellable(cancellable);
+  ProgressCallback::SetCancellable(cancellable);
   Redraw(true);
 }
 
-void WinRTHost::AsyncOpProgressCallback::SetTitle(const char* title)
+void WinRTHost::AsyncOpProgressCallback::SetTitle(const std::string_view title)
 {
   // todo?
 }
 
-void WinRTHost::AsyncOpProgressCallback::SetStatusText(const char* text)
+void WinRTHost::AsyncOpProgressCallback::SetStatusText(const std::string_view text)
 {
-  BaseProgressCallback::SetStatusText(text);
+  ProgressCallback::SetStatusText(text);
   Redraw(true);
 }
 
@@ -823,7 +891,7 @@ void WinRTHost::AsyncOpProgressCallback::SetProgressRange(u32 range)
 {
   u32 last_range = m_progress_range;
 
-  BaseProgressCallback::SetProgressRange(range);
+  ProgressCallback::SetProgressRange(range);
 
   if (m_progress_range != last_range)
     Redraw(false);
@@ -833,7 +901,7 @@ void WinRTHost::AsyncOpProgressCallback::SetProgressValue(u32 value)
 {
   u32 lastValue = m_progress_value;
 
-  BaseProgressCallback::SetProgressValue(value);
+  ProgressCallback::SetProgressValue(value);
 
   if (m_progress_value != lastValue)
     Redraw(false);
@@ -850,41 +918,41 @@ void WinRTHost::AsyncOpProgressCallback::Redraw(bool force)
   ImGuiFullscreen::UpdateBackgroundProgressDialog(m_name.c_str(), m_status_text, 0, 100, percent);
 }
 
-void WinRTHost::AsyncOpProgressCallback::DisplayError(const char* message)
+void WinRTHost::AsyncOpProgressCallback::DisplayError(const std::string_view message)
 {
-  Log_ErrorPrint(message);
+  ERROR_LOG("{}", message);
   Host::ReportErrorAsync("Error", message);
 }
 
-void WinRTHost::AsyncOpProgressCallback::DisplayWarning(const char* message)
+void WinRTHost::AsyncOpProgressCallback::DisplayWarning(const std::string_view message)
 {
-  Log_WarningPrint(message);
+  WARNING_LOG("{}", message);
 }
 
-void WinRTHost::AsyncOpProgressCallback::DisplayInformation(const char* message)
+void WinRTHost::AsyncOpProgressCallback::DisplayInformation(const std::string_view message)
 {
-  Log_InfoPrint(message);
+  INFO_LOG("{}", message);
 }
 
-void WinRTHost::AsyncOpProgressCallback::DisplayDebugMessage(const char* message)
+void WinRTHost::AsyncOpProgressCallback::DisplayDebugMessage(const std::string_view message)
 {
-  Log_DebugPrint(message);
+  DEBUG_LOG("{}", message);
 }
 
-void WinRTHost::AsyncOpProgressCallback::ModalError(const char* message)
+void WinRTHost::AsyncOpProgressCallback::ModalError(const std::string_view message)
 {
-  Log_ErrorPrint(message);
+  ERROR_LOG("{}", message);
   Host::ReportErrorAsync("Error", message);
 }
 
-bool WinRTHost::AsyncOpProgressCallback::ModalConfirmation(const char* message)
+bool WinRTHost::AsyncOpProgressCallback::ModalConfirmation(const std::string_view message)
 {
   return false;
 }
 
-void WinRTHost::AsyncOpProgressCallback::ModalInformation(const char* message)
+void WinRTHost::AsyncOpProgressCallback::ModalInformation(const std::string_view message)
 {
-  Log_InfoPrint(message);
+  INFO_LOG("{}", message);
 }
 
 void WinRTHost::AsyncOpProgressCallback::SetCancelled()
@@ -990,7 +1058,11 @@ struct App : implements<App, IFrameworkViewSource, IFrameworkView>
     {
       SystemBootParameters params;
       params.filename = gamePath;
-      Host::RunOnCPUThread([params = std::move(params)]() { ::System::BootSystem(std::move(params)); });
+      Host::RunOnCPUThread([params = std::move(params)]() mutable {
+        Error error;
+        if (!::System::BootSystem(std::move(params), &error))
+          Host::ReportErrorAsync("Failed to start game", error.GetDescription());
+      });
     }
   }
 
@@ -1011,7 +1083,7 @@ struct App : implements<App, IFrameworkViewSource, IFrameworkView>
     GetGamingDeviceModelInformation(&gaming_device_info);
     WinRTHost::is_running_on_xbox = (gaming_device_info.vendorId == GAMING_DEVICE_VENDOR_ID_MICROSOFT);
 
-    CrashHandler::Install();
+    CrashHandler::Install(&Bus::CleanupMemoryMap);
 
     WinRTHost::InitializeConfig();
 
@@ -1085,7 +1157,7 @@ struct App : implements<App, IFrameworkViewSource, IFrameworkView>
 
   void OnKeyInput(const IInspectable&, const winrt::Windows::UI::Core::CharacterReceivedEventArgs& args)
   {
-    Log_TracePrintf("Got key input with keycode: %d", args.KeyCode());
+    TRACE_LOG("Got key input with keycode: {}", args.KeyCode());
     ImGuiManager::AddCharacterInput(std::move(args.KeyCode()));
   }
 };

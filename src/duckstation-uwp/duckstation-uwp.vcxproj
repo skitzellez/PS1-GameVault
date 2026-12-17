@@ -435,8 +435,6 @@
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Release|x64'">Create</PrecompiledHeader>
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='ReleaseUWP|x64'">Create</PrecompiledHeader>
     </ClCompile>
-    <ClCompile Include="winrt_nogui_platform.cpp" />
-    <ClCompile Include="nogui_host.cpp" />
   </ItemGroup>
   <Import Project="..\..\dep\msvc\vsprops\Base.props" />
   <Import Project="..\common\common.props" />
@@ -445,16 +443,14 @@
       <SubType>Designer</SubType>
     </AppxManifest>
   </ItemGroup>
-  <!-- GV: package all DuckStation resources and the dependency DLLs -->
+  <!-- GV: resources and DLLs are copied next to the project by build_gv.bat before the build -->
   <ItemGroup>
-    <Content Include="..\..\data\resources\**\*">
-      <Link>resources\%(RecursiveDir)%(Filename)%(Extension)</Link>
+    <None Include="resources\**\*">
       <DeploymentContent>true</DeploymentContent>
-    </Content>
-    <Content Include="..\..\dep\msvc\deps-x64\bin\*.dll" Exclude="..\..\dep\msvc\deps-x64\bin\SDL2.dll">
-      <Link>%(Filename)%(Extension)</Link>
+    </None>
+    <None Include="*.dll">
       <DeploymentContent>true</DeploymentContent>
-    </Content>
+    </None>
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">
