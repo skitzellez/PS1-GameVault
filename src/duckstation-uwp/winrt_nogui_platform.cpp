@@ -8,9 +8,9 @@
 #include <deque>
 
 #include "winrt_nogui_platform.h"
-#include "duckstation-nogui/nogui_host.h"
-#include "duckstation-nogui/resource.h"
-#include "duckstation-nogui/win32_key_names.h"
+#include "nogui_host.h"
+#include "resource.h"
+#include "win32_key_names.h"
 
 #include "core/host.h"
 

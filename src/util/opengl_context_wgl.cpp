@@ -29,7 +29,7 @@ static bool ReloadWGL(HDC dc)
 {
   if (!gladLoadWGL(dc, [](const char* name) { return (GLADapiproc)wglGetProcAddress(name); }))
   {
-    Log_ErrorPrint("Loading GLAD WGL functions failed");
+    ERROR_LOG("Loading GLAD WGL functions failed");
     return false;
   }
 
@@ -112,14 +112,14 @@ bool OpenGLContextWGL::ChangeSurface(const WindowInfo& new_wi)
   m_wi = new_wi;
   if (!InitializeDC(&error))
   {
-    Log_ErrorFmt("Failed to change surface: {}", error.GetDescription());
+    ERROR_LOG("Failed to change surface: {}", error.GetDescription());
     return false;
   }
 
   if (was_current && !wglMakeCurrent(m_dc, m_rc))
   {
     error.SetWin32(GetLastError());
-    Log_ErrorFmt("Failed to make context current again after surface change: {}", error.GetDescription());
+    ERROR_LOG("Failed to make context current again after surface change: {}", error.GetDescription());
     return false;
   }
 
@@ -139,7 +139,7 @@ bool OpenGLContextWGL::SwapBuffers()
   return ::SwapBuffers(m_dc);
 }
 
-bool OpenGLContextWGL::IsCurrent()
+bool OpenGLContextWGL::IsCurrent() const
 {
   return (m_rc && wglGetCurrentContext() == m_rc);
 }
@@ -148,7 +148,7 @@ bool OpenGLContextWGL::MakeCurrent()
 {
   if (!wglMakeCurrent(m_dc, m_rc))
   {
-    Log_ErrorFmt("wglMakeCurrent() failed: {}", GetLastError());
+    ERROR_LOG("wglMakeCurrent() failed: {}", GetLastError());
     return false;
   }
 
@@ -158,6 +158,11 @@ bool OpenGLContextWGL::MakeCurrent()
 bool OpenGLContextWGL::DoneCurrent()
 {
   return wglMakeCurrent(m_dc, nullptr);
+}
+
+bool OpenGLContextWGL::SupportsNegativeSwapInterval() const
+{
+  return GLAD_WGL_EXT_swap_control && GLAD_WGL_EXT_swap_control_tear;
 }
 
 bool OpenGLContextWGL::SetSwapInterval(s32 interval)

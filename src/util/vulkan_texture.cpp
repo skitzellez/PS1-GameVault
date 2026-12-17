@@ -18,6 +18,7 @@ static constexpr const VkComponentMapping s_identity_swizzle{
 
 static VkImageLayout GetVkImageLayout(VulkanTexture::Layout layout)
 {
+  // TODO: Wrong for depth textures in feedback loop
   static constexpr std::array<VkImageLayout, static_cast<u32>(VulkanTexture::Layout::Count)> s_vk_layout_mapping = {{
     VK_IMAGE_LAYOUT_UNDEFINED,                        // Undefined
     VK_IMAGE_LAYOUT_PREINITIALIZED,                   // Preinitialized
@@ -34,15 +35,10 @@ static VkImageLayout GetVkImageLayout(VulkanTexture::Layout layout)
     VK_IMAGE_LAYOUT_GENERAL,                          // ComputeReadWriteImage
     VK_IMAGE_LAYOUT_GENERAL,                          // General
   }};
-  return (layout == VulkanTexture::Layout::FeedbackLoop && VulkanDevice::GetInstance().UseFeedbackLoopLayout()) ?
-           VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT :
+  return (layout == VulkanTexture::Layout::FeedbackLoop &&
+          VulkanDevice::GetInstance().GetOptionalExtensions().vk_khr_dynamic_rendering_local_read) ?
+           VK_IMAGE_LAYOUT_RENDERING_LOCAL_READ_KHR :
            s_vk_layout_mapping[static_cast<u32>(layout)];
-}
-
-static VkAccessFlagBits GetFeedbackLoopInputAccessBits()
-{
-  return VulkanDevice::GetInstance().UseFeedbackLoopLayout() ? VK_ACCESS_SHADER_READ_BIT :
-                                                               VK_ACCESS_INPUT_ATTACHMENT_READ_BIT;
 }
 
 VulkanTexture::VulkanTexture(u32 width, u32 height, u32 layers, u32 levels, u32 samples, Type type, Format format,
@@ -111,8 +107,7 @@ std::unique_ptr<VulkanTexture> VulkanTexture::Create(u32 width, u32 height, u32 
       DebugAssert(levels == 1);
       ici.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
                   VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
-                  (dev.UseFeedbackLoopLayout() ? VK_IMAGE_USAGE_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT :
-                                                 VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT);
+                  VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT;
     }
     break;
 
@@ -120,8 +115,7 @@ std::unique_ptr<VulkanTexture> VulkanTexture::Create(u32 width, u32 height, u32 
     {
       DebugAssert(levels == 1);
       ici.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
-                  VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
-                  (dev.UseFeedbackLoopLayout() ? VK_IMAGE_USAGE_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT : 0);
+                  VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
       vci.subresourceRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
     }
     break;
@@ -130,7 +124,8 @@ std::unique_ptr<VulkanTexture> VulkanTexture::Create(u32 width, u32 height, u32 
     {
       DebugAssert(levels == 1);
       ici.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_STORAGE_BIT |
-                  VK_IMAGE_USAGE_SAMPLED_BIT;
+                  VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+                  VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT;
     }
     break;
 
@@ -153,7 +148,7 @@ std::unique_ptr<VulkanTexture> VulkanTexture::Create(u32 width, u32 height, u32 
   }
   if (res == VK_ERROR_OUT_OF_DEVICE_MEMORY)
   {
-    Log_ErrorPrintf("Failed to allocate device memory for %ux%u texture", width, height);
+    ERROR_LOG("Failed to allocate device memory for {}x{} texture", width, height);
     return {};
   }
   else if (res != VK_SUCCESS)
@@ -216,6 +211,18 @@ void VulkanTexture::Destroy(bool defer)
 VkImageLayout VulkanTexture::GetVkLayout() const
 {
   return GetVkImageLayout(m_layout);
+}
+
+VkClearColorValue VulkanTexture::GetClearColorValue() const
+{
+  VkClearColorValue ccv;
+  std::memcpy(ccv.float32, GetUNormClearColor().data(), sizeof(ccv.float32));
+  return ccv;
+}
+
+VkClearDepthStencilValue VulkanTexture::GetClearDepthValue() const
+{
+  return VkClearDepthStencilValue{m_clear_value.depth, 0u};
 }
 
 VkCommandBuffer VulkanTexture::GetCommandBufferForUpdate()
@@ -323,12 +330,12 @@ bool VulkanTexture::Update(u32 x, u32 y, u32 width, u32 height, const void* data
   }
   else
   {
-    if (!sbuffer.ReserveMemory(required_size, dev.GetBufferCopyOffsetAlignment()))
+    if (!sbuffer.ReserveMemory(required_size, dev.GetBufferCopyOffsetAlignment())) [[unlikely]]
     {
-      dev.SubmitCommandBuffer(false, "While waiting for %u bytes in texture upload buffer", required_size);
-      if (!sbuffer.ReserveMemory(required_size, dev.GetBufferCopyOffsetAlignment()))
+      dev.SubmitCommandBuffer(false, TinyString::from_format("Needs {} bytes in texture upload buffer", required_size));
+      if (!sbuffer.ReserveMemory(required_size, dev.GetBufferCopyOffsetAlignment())) [[unlikely]]
       {
-        Log_ErrorPrintf("Failed to reserve texture upload memory (%u bytes).", required_size);
+        ERROR_LOG("Failed to reserve texture upload memory ({} bytes).", required_size);
         return false;
       }
     }
@@ -381,10 +388,10 @@ bool VulkanTexture::Map(void** map, u32* map_stride, u32 x, u32 y, u32 width, u3
   if (req_size >= (buffer.GetCurrentSize() / 2))
     return false;
 
-  if (!buffer.ReserveMemory(req_size, dev.GetBufferCopyOffsetAlignment()))
+  if (!buffer.ReserveMemory(req_size, dev.GetBufferCopyOffsetAlignment())) [[unlikely]]
   {
-    dev.SubmitCommandBuffer(false, "While waiting for %u bytes in texture upload buffer", req_size);
-    if (!buffer.ReserveMemory(req_size, dev.GetBufferCopyOffsetAlignment()))
+    dev.SubmitCommandBuffer(false, TinyString::from_format("Needs {} bytes in texture upload buffer", req_size));
+    if (!buffer.ReserveMemory(req_size, dev.GetBufferCopyOffsetAlignment())) [[unlikely]]
       Panic("Failed to reserve texture upload memory");
   }
 
@@ -468,7 +475,7 @@ void VulkanTexture::OverrideImageLayout(Layout new_layout)
   m_layout = new_layout;
 }
 
-void VulkanTexture::SetDebugName(const std::string_view& name)
+void VulkanTexture::SetDebugName(std::string_view name)
 {
   VulkanDevice& dev = VulkanDevice::GetInstance();
   Vulkan::SetObjectName(dev.GetVulkanDevice(), m_image, name);
@@ -588,7 +595,7 @@ void VulkanTexture::TransitionSubresourcesToLayout(VkCommandBuffer command_buffe
     case Layout::FeedbackLoop:
       barrier.srcAccessMask = (aspect == VK_IMAGE_ASPECT_COLOR_BIT) ?
                                 (VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
-                                 GetFeedbackLoopInputAccessBits()) :
+                                 VK_ACCESS_INPUT_ATTACHMENT_READ_BIT) :
                                 (VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
                                  VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT);
       srcStageMask = (aspect == VK_IMAGE_ASPECT_COLOR_BIT) ?
@@ -664,7 +671,7 @@ void VulkanTexture::TransitionSubresourcesToLayout(VkCommandBuffer command_buffe
     case Layout::FeedbackLoop:
       barrier.dstAccessMask = (aspect == VK_IMAGE_ASPECT_COLOR_BIT) ?
                                 (VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
-                                 GetFeedbackLoopInputAccessBits()) :
+                                 VK_ACCESS_INPUT_ATTACHMENT_READ_BIT) :
                                 (VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
                                  VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT);
       dstStageMask = (aspect == VK_IMAGE_ASPECT_COLOR_BIT) ?
@@ -745,7 +752,7 @@ VulkanSampler::~VulkanSampler()
   // Cleaned up by main class.
 }
 
-void VulkanSampler::SetDebugName(const std::string_view& name)
+void VulkanSampler::SetDebugName(std::string_view name)
 {
   Vulkan::SetObjectName(VulkanDevice::GetInstance().GetVulkanDevice(), m_sampler, name);
 }
@@ -816,7 +823,7 @@ VkSampler VulkanDevice::GetSampler(const GPUSampler::Config& config)
     }
     if (i == std::size(border_color_mapping))
     {
-      Log_ErrorPrintf("Unsupported border color: %08X", config.border_color.GetValue());
+      ERROR_LOG("Unsupported border color: {:08X}", config.border_color.GetValue());
       return {};
     }
 
@@ -909,7 +916,7 @@ void VulkanTextureBuffer::Unmap(u32 used_elements)
   m_buffer.CommitMemory(size);
 }
 
-void VulkanTextureBuffer::SetDebugName(const std::string_view& name)
+void VulkanTextureBuffer::SetDebugName(std::string_view name)
 {
   VulkanDevice& dev = VulkanDevice::GetInstance();
   Vulkan::SetObjectName(dev.GetVulkanDevice(), m_buffer.GetBuffer(), name);
@@ -932,7 +939,7 @@ std::unique_ptr<GPUTextureBuffer> VulkanDevice::CreateTextureBuffer(GPUTextureBu
   tb->m_descriptor_set = AllocatePersistentDescriptorSet(m_single_texture_buffer_ds_layout);
   if (tb->m_descriptor_set == VK_NULL_HANDLE)
   {
-    Log_ErrorPrintf("Failed to allocate persistent descriptor set for texture buffer.");
+    ERROR_LOG("Failed to allocate persistent descriptor set for texture buffer.");
     tb->Destroy(false);
     return {};
   }
@@ -949,7 +956,7 @@ std::unique_ptr<GPUTextureBuffer> VulkanDevice::CreateTextureBuffer(GPUTextureBu
     bvb.Set(tb->GetBuffer(), format_mapping[static_cast<u8>(format)], 0, tb->GetSizeInBytes());
     if ((tb->m_buffer_view = bvb.Create(m_device, false)) == VK_NULL_HANDLE)
     {
-      Log_ErrorPrintf("Failed to create buffer view for texture buffer.");
+      ERROR_LOG("Failed to create buffer view for texture buffer.");
       tb->Destroy(false);
       return {};
     }
@@ -1151,9 +1158,15 @@ void VulkanDownloadTexture::Flush()
 
   // Need to execute command buffer.
   if (dev.GetCurrentFenceCounter() == m_copy_fence_counter)
+  {
+    if (dev.InRenderPass())
+      dev.EndRenderPass();
     dev.SubmitCommandBuffer(true);
+  }
   else
+  {
     dev.WaitForFenceCounter(m_copy_fence_counter);
+  }
 }
 
 void VulkanDownloadTexture::SetDebugName(std::string_view name)

@@ -45,7 +45,7 @@
 
 
 // Entrypoint into the emulator
-#include "duckstation-nogui/nogui_host.h"
+#include "nogui_host.h"
 #include "winrt_nogui_platform.h"
 #include <util/imgui_fullscreen.h>
 

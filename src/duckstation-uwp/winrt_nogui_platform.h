@@ -8,7 +8,7 @@
 #include "common/types.h"
 #include "common/windows_headers.h"
 
-#include "duckstation-nogui/nogui_platform.h"
+#include "nogui_platform.h"
 
 #include "util/window_info.h"
 

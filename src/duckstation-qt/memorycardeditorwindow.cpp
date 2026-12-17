@@ -8,6 +8,7 @@
 #include "core/settings.h"
 
 #include "common/assert.h"
+#include "common/error.h"
 #include "common/file_system.h"
 #include "common/path.h"
 #include "common/string_util.h"
@@ -95,12 +96,12 @@ bool MemoryCardEditorWindow::setCardB(const QString& path)
   return true;
 }
 
-bool MemoryCardEditorWindow::createMemoryCard(const QString& path)
+bool MemoryCardEditorWindow::createMemoryCard(const QString& path, Error* error)
 {
   MemoryCardImage::DataArray data;
   MemoryCardImage::Format(&data);
 
-  return MemoryCardImage::SaveToFile(data, path.toUtf8().constData());
+  return MemoryCardImage::SaveToFile(data, path.toUtf8().constData(), error);
 }
 
 void MemoryCardEditorWindow::resizeEvent(QResizeEvent* ev)
@@ -161,7 +162,8 @@ void MemoryCardEditorWindow::populateComboBox(QComboBox* cb)
 
   FileSystem::FindResultsArray results;
   FileSystem::FindFiles(EmuFolders::MemoryCards.c_str(), "*.mcd",
-                        FILESYSTEM_FIND_FILES | FILESYSTEM_FIND_RELATIVE_PATHS, &results);
+                        FILESYSTEM_FIND_FILES | FILESYSTEM_FIND_RELATIVE_PATHS | FILESYSTEM_FIND_SORT_BY_NAME,
+                        &results);
   for (FILESYSTEM_FIND_DATA& fd : results)
   {
     std::string real_filename(Path::Combine(EmuFolders::MemoryCards, fd.FileName));
@@ -230,10 +232,12 @@ bool MemoryCardEditorWindow::loadCard(const QString& filename, Card* card)
     return false;
   }
 
+  Error error;
   std::string filename_str = filename.toStdString();
-  if (!MemoryCardImage::LoadFromFile(&card->data, filename_str.c_str()))
+  if (!MemoryCardImage::LoadFromFile(&card->data, filename_str.c_str(), &error))
   {
-    QMessageBox::critical(this, tr("Error"), tr("Failed to load memory card image."));
+    QMessageBox::critical(this, tr("Error"),
+                          tr("Failed to load memory card: %1").arg(QString::fromStdString(error.GetDescription())));
     return false;
   }
 
@@ -341,9 +345,11 @@ void MemoryCardEditorWindow::openCard(Card* card)
   if (filename.isEmpty())
     return;
 
-  if (!MemoryCardImage::LoadFromFile(&card->data, filename.toUtf8().constData()))
+  Error error;
+  if (!MemoryCardImage::LoadFromFile(&card->data, filename.toUtf8().constData(), &error))
   {
-    QMessageBox::critical(this, tr("Error"), tr("Failed to load memory card image."));
+    QMessageBox::critical(this, tr("Error"),
+                          tr("Failed to load memory card: %1").arg(QString::fromStdString(error.GetDescription())));
     return;
   }
 
@@ -366,10 +372,11 @@ void MemoryCardEditorWindow::saveCard(Card* card)
   if (card->filename.empty())
     return;
 
-  if (!MemoryCardImage::SaveToFile(card->data, card->filename.c_str()))
+  Error error;
+  if (!MemoryCardImage::SaveToFile(card->data, card->filename.c_str(), &error))
   {
     QMessageBox::critical(this, tr("Error"),
-                          tr("Failed to write card to '%1'").arg(QString::fromStdString(card->filename)));
+                          tr("Failed to save memory card: %1").arg(QString::fromStdString(error.GetDescription())));
     return;
   }
 
@@ -424,16 +431,23 @@ void MemoryCardEditorWindow::doCopyFile()
     return;
   }
 
+  Error error;
   std::vector<u8> buffer;
-  if (!MemoryCardImage::ReadFile(src->data, *fi, &buffer))
+  if (!MemoryCardImage::ReadFile(src->data, *fi, &buffer, &error))
   {
-    QMessageBox::critical(this, tr("Error"), tr("Failed to read file %1").arg(QString::fromStdString(fi->filename)));
+    QMessageBox::critical(this, tr("Error"),
+                          tr("Failed to read file %1:\n%2")
+                            .arg(QString::fromStdString(fi->filename))
+                            .arg(QString::fromStdString(error.GetDescription())));
     return;
   }
 
-  if (!MemoryCardImage::WriteFile(&dst->data, fi->filename, buffer))
+  if (!MemoryCardImage::WriteFile(&dst->data, fi->filename, buffer, &error))
   {
-    QMessageBox::critical(this, tr("Error"), tr("Failed to write file %1").arg(QString::fromStdString(fi->filename)));
+    QMessageBox::critical(this, tr("Error"),
+                          tr("Failed to write file %1:\n%2")
+                            .arg(QString::fromStdString(fi->filename))
+                            .arg(QString::fromStdString(error.GetDescription())));
     return;
   }
 
@@ -497,11 +511,13 @@ void MemoryCardEditorWindow::doExportSaveFile()
   if (!fi)
     return;
 
-  if (!MemoryCardImage::ExportSave(&card->data, *fi, filename.toStdString().c_str()))
+  Error error;
+  if (!MemoryCardImage::ExportSave(&card->data, *fi, filename.toStdString().c_str(), &error))
   {
-    QMessageBox::critical(
-      this, tr("Error"),
-      tr("Failed to export save file %1. Check the log for more details.").arg(QString::fromStdString(fi->filename)));
+    QMessageBox::critical(this, tr("Error"),
+                          tr("Failed to export save file %1:\n%2")
+                            .arg(QString::fromStdString(fi->filename))
+                            .arg(QString::fromStdString(error.GetDescription())));
     return;
   }
 }
@@ -510,15 +526,19 @@ void MemoryCardEditorWindow::importCard(Card* card)
 {
   promptForSave(card);
 
-  QString filename =
-    QFileDialog::getOpenFileName(this, tr("Select Import File"), QString(), tr(MEMORY_CARD_IMPORT_FILTER));
+  QString filename = QDir::toNativeSeparators(
+    QFileDialog::getOpenFileName(this, tr("Select Import File"), QString(), tr(MEMORY_CARD_IMPORT_FILTER)));
   if (filename.isEmpty())
     return;
 
+  Error error;
   std::unique_ptr<MemoryCardImage::DataArray> temp = std::make_unique<MemoryCardImage::DataArray>();
-  if (!MemoryCardImage::ImportCard(temp.get(), filename.toStdString().c_str()))
+  if (!MemoryCardImage::ImportCard(temp.get(), filename.toStdString().c_str(), &error))
   {
-    QMessageBox::critical(this, tr("Error"), tr("Failed to import memory card. The log may contain more information."));
+    QMessageBox::critical(this, tr("Error"),
+                          tr("Failed to import memory card from %1:\n%2")
+                            .arg(QFileInfo(filename).fileName())
+                            .arg(QString::fromStdString(error.GetDescription())));
     return;
   }
 
@@ -556,17 +576,19 @@ void MemoryCardEditorWindow::formatCard(Card* card)
 
 void MemoryCardEditorWindow::importSaveFile(Card* card)
 {
-  QString filename =
-    QFileDialog::getOpenFileName(this, tr("Select Import Save File"), QString(), tr(SINGLE_SAVEFILE_FILTER));
+  QString filename = QDir::toNativeSeparators(
+    QFileDialog::getOpenFileName(this, tr("Select Save File"), QString(), tr(SINGLE_SAVEFILE_FILTER)));
 
   if (filename.isEmpty())
     return;
 
-  if (!MemoryCardImage::ImportSave(&card->data, filename.toStdString().c_str()))
+  Error error;
+  if (!MemoryCardImage::ImportSave(&card->data, filename.toStdString().c_str(), &error))
   {
     QMessageBox::critical(this, tr("Error"),
-                          tr("Failed to import save. Check if there is enough room on the memory card or if an "
-                             "existing save with the same name already exists."));
+                          tr("Failed to import save from %1:\n%2")
+                            .arg(QFileInfo(filename).fileName())
+                            .arg(QString::fromStdString(error.GetDescription())));
     return;
   }
 

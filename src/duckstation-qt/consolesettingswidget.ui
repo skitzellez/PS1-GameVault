@@ -74,7 +74,7 @@
      </property>
      <layout class="QFormLayout" name="formLayout_3">
       <item row="0" column="0">
-       <widget class="QLabel" name="label_3">
+       <widget class="QLabel" name="cpuExecutionModeLabel">
         <property name="text">
          <string>Execution Mode:</string>
         </property>
@@ -305,6 +305,13 @@
          <widget class="QCheckBox" name="cdromLoadImagePatches">
           <property name="text">
            <string>Apply Image Patches</string>
+          </property>
+         </widget>
+        </item>
+        <item row="1" column="0">
+         <widget class="QCheckBox" name="cdromIgnoreDriveSubcode">
+          <property name="text">
+           <string>Ignore Drive Subcode</string>
           </property>
          </widget>
         </item>
