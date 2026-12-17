@@ -10,7 +10,7 @@
   <Identity
     Name="GamerDad.GameVaultPS1"
     Publisher="CN=GamerDad"
-    Version="1.0.9.0" />
+    Version="1.0.10.0" />
 
   <mp:PhoneIdentity PhoneProductId="bb968db0-325f-4b61-8490-33630267b894" PhonePublisherId="00000000-0000-0000-0000-000000000000"/>
 
@@ -83,4 +83,12 @@
     <Capability Name="codeGeneration"/>
     <uap:Capability Name="removableStorage"/>
   </Capabilities>
+  <!-- GV: Game Vault's shared "games" folder (network games copied onto the console when the drive is full) -->
+  <Extensions>
+    <Extension Category="windows.publisherCacheFolders">
+      <PublisherCacheFolders>
+        <Folder Name="games" />
+      </PublisherCacheFolders>
+    </Extension>
+  </Extensions>
 </Package>
