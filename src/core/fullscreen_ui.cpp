@@ -5353,7 +5353,11 @@ void FullscreenUI::DrawPauseMenu()
                             ImVec2(10.0f, 10.0f), ImGuiWindowFlags_NoBackground))
   {
     static constexpr u32 submenu_item_count[] = {
+#ifdef _UWP
+      13, // None (+ Return to Game Vault)
+#else
       12, // None
+#endif
       4,  // Exit
       3,  // Achievements
     };
@@ -5369,6 +5373,27 @@ void FullscreenUI::DrawPauseMenu()
       {
         // NOTE: Menu close must come first, because otherwise VM destruction options will race.
         const bool has_game = System::IsValid() && !System::GetGameSerial().empty();
+
+#ifdef _UWP
+        // GV: first row = back to Game Vault, with the Game Vault logo where the icon goes.
+        {
+          const bool back_to_vault = ActiveButton("        Return to Game Vault", false);
+          if (GPUTexture* logo = GetCachedTexture("fullscreenui/gamevault-logo.png"))
+          {
+            const ImVec2 rmin = ImGui::GetItemRectMin();
+            const ImVec2 rmax = ImGui::GetItemRectMax();
+            const float size = (rmax.y - rmin.y) * 0.86f;
+            const ImVec2 pos(rmin.x + LayoutScale(LAYOUT_MENU_BUTTON_X_PADDING) - size * 0.12f,
+                             rmin.y + ((rmax.y - rmin.y) - size) * 0.5f);
+            ImGui::GetWindowDrawList()->AddImage(logo, pos, ImVec2(pos.x + size, pos.y + size));
+          }
+          if (back_to_vault)
+          {
+            ClosePauseMenu();
+            Host::GVReturnToVault();
+          }
+        }
+#endif
 
         if (DefaultActiveButton(FSUI_ICONSTR(ICON_FA_PLAY, "Resume Game"), false) || WantsToCloseMenu())
           ClosePauseMenu();

@@ -34,6 +34,7 @@
 #include "util/ini_settings_interface.h"
 #include "util/input_manager.h"
 #include "util/input_source.h"
+#include "util/xinput_source.h"
 #include "util/platform_misc.h"
 #include "IconsFontAwesome5.h"
 #include "IconsPromptFont.h"
@@ -130,6 +131,7 @@ private:
   static void ProcessCPUThreadEvents(bool block);
   static void SaveSettings(); 
   static void SetXboxSettings(INISettingsInterface& si);
+  static void UseGameVaultHome(const std::string& home);
 
   //////////////////////////////////////////////////////////////////////////
   // Local variable declarations
@@ -159,6 +161,12 @@ private:
 
   // GV: set when a launcher (Game Vault) started a game with launchOnExit=: closing that game returns to it.
   static std::atomic_bool s_exit_when_game_closes{false};
+
+  // GV: set by Return to Game Vault / View + Menu held: open Game Vault when the app leaves.
+  static std::atomic_bool s_return_to_vault{false};
+
+  // GV test hook: "keeplog" in gv_boot.txt keeps the log in LocalState (readable through Device Portal).
+  static bool s_keep_local_log = false;
   } // namespace WinRTHost
 
 // if the program is running on an Xbox console, set Xbox specific options
@@ -196,7 +204,10 @@ void WinRTHost::SetXboxSettings(INISettingsInterface& si)
   si.SetStringValue("Pad1", "LargeMotor", "XInput-0/LargeMotor");
 
   // we have chords!
-  si.SetStringValue("Hotkeys", "OpenPauseMenu", "XInput-0/LeftStick & XInput-0/RightStick");
+  // GV: View + Menu opens the menu like every Game Vault emulator (hold it 1.5 s = back to Game Vault, see
+  // xinput_source.cpp); L3 + R3 still works.
+  si.SetStringList("Hotkeys", "OpenPauseMenu",
+                   {"XInput-0/Back & XInput-0/Start", "XInput-0/LeftStick & XInput-0/RightStick"});
 
   si.SetStringValue("CPU", "FastmemMode", "LUT");
 
@@ -247,6 +258,14 @@ bool WinRTHost::InitializeConfig()
     SetXboxSettings(*s_base_settings_interface);
   }
     
+  // GV: settings made by builds before View + Menu: add it once.
+  if (!s_base_settings_interface->GetBoolValue("GameVault", "ViewMenuPause", false))
+  {
+    s_base_settings_interface->SetStringList(
+      "Hotkeys", "OpenPauseMenu", {"XInput-0/Back & XInput-0/Start", "XInput-0/LeftStick & XInput-0/RightStick"});
+    s_base_settings_interface->SetBoolValue("GameVault", "ViewMenuPause", true);
+  }
+
   s_base_settings_interface->Save();
 
   EmuFolders::LoadConfig(*s_base_settings_interface.get());
@@ -681,6 +700,65 @@ void Host::OnSystemResumed()
 {
 }
 
+// GV: View + Menu held 1.5 s (xinput_source.cpp): close the game; when Game Vault started it, the app then leaves
+// and launchOnExit opens Game Vault again. Without a game, leave the app when a launcher is waiting.
+void Host::GVHeldBackToVault()
+{
+  INFO_LOG("GV: View + Menu held, back to Game Vault");
+  Host::GVReturnToVault();
+}
+
+void Host::GVReturnToVault()
+{
+  // Leave the app and open Game Vault: through launchOnExit when Game Vault started us, else gamevault: itself.
+  INFO_LOG("GV: return to Game Vault");
+  WinRTHost::s_return_to_vault.store(true, std::memory_order_release);
+  Host::RunOnCPUThread([]() {
+    if (::System::IsValid())
+      ::System::ShutdownSystem(false);
+    WinRTHost::s_running.store(false, std::memory_order_release);
+  });
+}
+
+void WinRTHost::UseGameVaultHome(const std::string& home)
+{
+  // Memory cards and save states in <home>\saves\PS1, so they live on the drive with the games and survive
+  // a reinstall; BIOS from <home>\bios (the player's own, or Game Vault's free OpenBIOS); log in <home>\logs
+  // for Report Problems. Only for this run: settings.ini keeps the app's own folders.
+  if (!FileSystem::DirectoryExists(home.c_str()))
+  {
+    WARNING_LOG("GV: home folder {} not found, keeping the app folders", home);
+    return;
+  }
+
+  const std::string saves = Path::Combine(home, "saves\\PS1");
+  EmuFolders::MemoryCards = Path::Combine(saves, "memcards");
+  EmuFolders::SaveStates = Path::Combine(saves, "savestates");
+  for (const std::string& dir : {EmuFolders::MemoryCards, EmuFolders::SaveStates})
+  {
+    Error derr;
+    if (!FileSystem::EnsureDirectoryExists(dir.c_str(), true, &derr))
+      ERROR_LOG("GV: could not make {}: {}", dir, derr.GetDescription());
+  }
+
+  const std::string bios = Path::Combine(home, "bios");
+  if (FileSystem::DirectoryExists(bios.c_str()))
+  {
+    const std::string openbios = Path::Combine(bios, "openbios.bin");
+    const std::string openbios_src = Path::Combine(EmuFolders::Resources, "openbios.bin");
+    if (!FileSystem::FileExists(openbios.c_str()))
+      FileSystem::CopyFilePath(openbios_src.c_str(), openbios.c_str(), false);
+    EmuFolders::Bios = bios;
+  }
+
+  const std::string logs = Path::Combine(home, "logs");
+  if (!s_keep_local_log && FileSystem::EnsureDirectoryExists(logs.c_str(), false))
+    Log::SetFileOutputParams(true, Path::Combine(logs, "PS1 (DuckStation) - last session.txt").c_str(), true);
+
+  INFO_LOG("GV: home {} -> memory cards {}, save states {}, BIOS {}", home, EmuFolders::MemoryCards,
+           EmuFolders::SaveStates, EmuFolders::Bios);
+}
+
 void Host::OnSystemDestroyed()
 {
   // GV: game closed after a launcher started it: leave the app so launchOnExit takes the player back.
@@ -993,6 +1071,7 @@ struct App : implements<App, IFrameworkViewSource, IFrameworkView>
 {
   std::thread m_cpu_thread;
   winrt::hstring m_launchOnExit;
+  std::string m_home;
   std::string m_bootPath;
 
   IFrameworkView CreateView() { return *this; }
@@ -1072,6 +1151,11 @@ struct App : implements<App, IFrameworkViewSource, IFrameworkView>
 
           filePath << argVal;
         }
+        else if (arg.Name() == winrt::hstring(L"home"))
+        {
+          // GV: the Game Vault folder on the player's drive: saves, BIOS and the log go there.
+          m_home = winrt::to_string(arg.Value());
+        }
         else if (arg.Name() == winrt::hstring(L"launchOnExit"))
         {
           // For if we want to return to a frontend
@@ -1091,7 +1175,10 @@ struct App : implements<App, IFrameworkViewSource, IFrameworkView>
       SystemBootParameters params;
       params.filename = gamePath;
       WinRTHost::s_exit_when_game_closes.store(!m_launchOnExit.empty(), std::memory_order_release);
-      Host::RunOnCPUThread([params = std::move(params)]() mutable {
+      Host::RunOnCPUThread([params = std::move(params), home = m_home]() mutable {
+        if (!home.empty())
+          WinRTHost::UseGameVaultHome(home);
+
         // A new launch while a game runs: close the old one first (without leaving the app).
         if (::System::IsValid())
         {
@@ -1150,12 +1237,6 @@ struct App : implements<App, IFrameworkViewSource, IFrameworkView>
         std::thread([script = std::move(*script)]() {
           static constexpr const char* names[] = {"up", "down", "left", "right", "start", "back", "l3", "r3",
                                                   "lb", "rb",  "a",    "b",    "x",     "y"};
-          static constexpr GenericInputBinding generic[] = {
-            GenericInputBinding::DPadUp, GenericInputBinding::DPadDown, GenericInputBinding::DPadLeft,
-            GenericInputBinding::DPadRight, GenericInputBinding::Start, GenericInputBinding::Select,
-            GenericInputBinding::L3, GenericInputBinding::R3, GenericInputBinding::L1, GenericInputBinding::R1,
-            GenericInputBinding::Cross, GenericInputBinding::Circle, GenericInputBinding::Square,
-            GenericInputBinding::Triangle};
           std::istringstream lines(script);
           std::string cmd;
           while (lines >> cmd && WinRTHost::s_running.load())
@@ -1166,27 +1247,16 @@ struct App : implements<App, IFrameworkViewSource, IFrameworkView>
               lines >> ms;
               std::this_thread::sleep_for(std::chrono::milliseconds(ms));
             }
-            else if (cmd == "down" || cmd == "up")
+            else if (cmd == "down" || cmd == "up" || cmd == "press")
             {
               std::string button;
               lines >> button;
-              u32 index = 0;
-              while (index < std::size(names) && button != names[index])
-                index++;
-              if (index == std::size(names))
-                continue;
-              INFO_LOG("GV input: {} {}", cmd, button);
-              const InputBindingKey key =
-                InputSource::MakeGenericControllerButtonKey(InputSourceType::XInput, 0, static_cast<s32>(index));
-              const GenericInputBinding gen = generic[index];
-              const float value = (cmd == "down") ? 1.0f : 0.0f;
-              Host::RunOnCPUThread([key, gen, value]() { InputManager::InvokeEvents(key, value, gen); });
-              std::this_thread::sleep_for(std::chrono::milliseconds(50));
-            }
-            else if (cmd == "press")
-            {
-              std::string button;
-              lines >> button;
+              static constexpr u16 masks[] = {
+                XINPUT_GAMEPAD_DPAD_UP,       XINPUT_GAMEPAD_DPAD_DOWN,      XINPUT_GAMEPAD_DPAD_LEFT,
+                XINPUT_GAMEPAD_DPAD_RIGHT,    XINPUT_GAMEPAD_START,          XINPUT_GAMEPAD_BACK,
+                XINPUT_GAMEPAD_LEFT_THUMB,    XINPUT_GAMEPAD_RIGHT_THUMB,    XINPUT_GAMEPAD_LEFT_SHOULDER,
+                XINPUT_GAMEPAD_RIGHT_SHOULDER, XINPUT_GAMEPAD_A,             XINPUT_GAMEPAD_B,
+                XINPUT_GAMEPAD_X,             XINPUT_GAMEPAD_Y};
               u32 index = 0;
               while (index < std::size(names) && button != names[index])
                 index++;
@@ -1196,20 +1266,21 @@ struct App : implements<App, IFrameworkViewSource, IFrameworkView>
                 continue;
               }
               u32 hold = 120;
-              if (lines.peek() == ' ')
+              if (cmd == "press" && lines.peek() == ' ')
               {
                 std::string rest;
                 std::getline(lines, rest);
-                if (!rest.empty())
-                  hold = static_cast<u32>(std::max(1, std::atoi(rest.c_str())));
+                if (const int v = std::atoi(rest.c_str()); v > 0)
+                  hold = static_cast<u32>(v);
               }
-              INFO_LOG("GV input: press {} ({} ms)", button, hold);
-              const InputBindingKey key = InputSource::MakeGenericControllerButtonKey(InputSourceType::XInput, 0, static_cast<s32>(index));
-              const GenericInputBinding gen = generic[index];
-              Host::RunOnCPUThread([key, gen]() { InputManager::InvokeEvents(key, 1.0f, gen); });
-              std::this_thread::sleep_for(std::chrono::milliseconds(hold));
-              Host::RunOnCPUThread([key, gen]() { InputManager::InvokeEvents(key, 0.0f, gen); });
-              std::this_thread::sleep_for(std::chrono::milliseconds(150));
+              INFO_LOG("GV input: {} {}", cmd, button);
+              if (cmd != "up")
+                GVSetTestButtons(GVGetTestButtons() | masks[index]);
+              if (cmd == "press")
+                std::this_thread::sleep_for(std::chrono::milliseconds(hold));
+              if (cmd != "down")
+                GVSetTestButtons(GVGetTestButtons() & ~masks[index]);
+              std::this_thread::sleep_for(std::chrono::milliseconds(cmd == "press" ? 150 : 50));
             }
           }
           INFO_LOG("GV input: script done");
@@ -1223,6 +1294,21 @@ struct App : implements<App, IFrameworkViewSource, IFrameworkView>
       if (std::optional<std::string> boot = FileSystem::ReadFileToString(boot_file.c_str()); boot.has_value())
       {
         ::DeleteFileW(StringUtil::UTF8StringToWideString(boot_file).c_str());
+        // Later lines: "home=<folder>" and "launchOnExit=<uri>", like the gamevault-ps1: link.
+        std::istringstream boot_lines(*boot);
+        std::string extra;
+        std::getline(boot_lines, extra);
+        while (std::getline(boot_lines, extra))
+        {
+          while (!extra.empty() && (extra.back() == '\r' || extra.back() == ' '))
+            extra.pop_back();
+          if (extra.rfind("home=", 0) == 0)
+            m_home = extra.substr(5);
+          else if (extra == "keeplog")
+            WinRTHost::s_keep_local_log = true;
+          else if (extra.rfind("launchOnExit=", 0) == 0)
+            m_launchOnExit = winrt::to_hstring(extra.substr(13));
+        }
         std::string line = boot->substr(0, boot->find_first_of("\r\n"));
         if (!line.empty() && !Path::IsAbsolute(line))
           line = Path::Combine(EmuFolders::DataRoot, line);
@@ -1265,6 +1351,9 @@ struct App : implements<App, IFrameworkViewSource, IFrameworkView>
     }
 
     WinRTHost::CancelAsyncOp();
+
+    if (m_launchOnExit.empty() && WinRTHost::s_return_to_vault.load(std::memory_order_acquire))
+      m_launchOnExit = L"gamevault:?from=ps1";
 
 	if (!m_launchOnExit.empty())
     {

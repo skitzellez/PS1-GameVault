@@ -25,6 +25,12 @@ class AudioStream;
 class CDImage;
 
 namespace Host {
+#ifdef _UWP
+/// GV: View + Menu held on an Xbox pad: close the game and go back to Game Vault.
+void GVHeldBackToVault();
+/// GV: "Return to Game Vault" (pause menu): close the game and open Game Vault.
+void GVReturnToVault();
+#endif
 // Base setting retrieval, bypasses layers.
 std::string GetBaseStringSettingValue(const char* section, const char* key, const char* default_value = "");
 SmallString GetBaseSmallStringSettingValue(const char* section, const char* key, const char* default_value = "");

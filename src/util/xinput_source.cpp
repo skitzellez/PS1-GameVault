@@ -208,6 +208,44 @@ void XInputSource::Shutdown()
   m_xinput_get_capabilities = nullptr;
 }
 
+#ifdef _UWP
+// GV test hook (gv_input.txt in App.cpp): buttons pressed on pad 0 as if by hand, merged into its XInput state.
+static std::atomic<u16> s_gv_test_buttons{0};
+void GVSetTestButtons(u16 buttons)
+{
+  s_gv_test_buttons.store(buttons, std::memory_order_release);
+}
+u16 GVGetTestButtons()
+{
+  return s_gv_test_buttons.load(std::memory_order_acquire);
+}
+
+#include "core/host.h"
+#include "common/timer.h"
+
+// GV: View + Menu held 1.5 s on any pad = back to Game Vault (same as the other Game Vault emulators).
+static void GVCheckHeldBackToVault(u32 index, u16 buttons)
+{
+  static Common::Timer::Value s_held_since[XInputSource::NUM_CONTROLLERS] = {};
+  static bool s_fired[XInputSource::NUM_CONTROLLERS] = {};
+  constexpr u16 combo = XINPUT_GAMEPAD_BACK | XINPUT_GAMEPAD_START;
+  if ((buttons & combo) != combo)
+  {
+    s_held_since[index] = 0;
+    s_fired[index] = false;
+    return;
+  }
+  const Common::Timer::Value now = Common::Timer::GetCurrentValue();
+  if (s_held_since[index] == 0)
+    s_held_since[index] = now;
+  else if (!s_fired[index] && Common::Timer::ConvertValueToMilliseconds(now - s_held_since[index]) >= 1500.0)
+  {
+    s_fired[index] = true;
+    Host::GVHeldBackToVault();
+  }
+}
+#endif
+
 void XInputSource::PollEvents()
 {
 #ifdef _UWP
@@ -230,12 +268,28 @@ void XInputSource::PollEvents()
     XINPUT_STATE new_state;
     DWORD result = m_xinput_get_state(i, &new_state);
 
+#ifdef _UWP
+    if (result == ERROR_SUCCESS && i == 0)
+    {
+      static u16 s_last_test_buttons = 0;
+      const u16 test = s_gv_test_buttons.load(std::memory_order_acquire);
+      new_state.Gamepad.wButtons |= test;
+      if (test != s_last_test_buttons)
+      {
+        s_last_test_buttons = test;
+        new_state.dwPacketNumber = m_controllers[i].last_state.dwPacketNumber + 1;
+      }
+    }
+#endif
     if (result == ERROR_SUCCESS)
     {
       if (!was_connected)
         HandleControllerConnection(i);
 
       CheckForStateChanges(i, new_state);
+#ifdef _UWP
+      GVCheckHeldBackToVault(i, new_state.Gamepad.wButtons);
+#endif
     }
     else
     {

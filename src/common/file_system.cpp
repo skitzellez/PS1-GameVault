@@ -353,7 +353,13 @@ bool FileSystem::GetWin32Path(std::wstring* dest, std::string_view str)
   for (;;)
   {
     const HRESULT hr =
+#ifdef _UWP
+      // GV: no \\?\ prefix on Xbox: the *FromApp broker calls (USB and other drives) refuse such paths
+      // (memory cards on D:\Game Vault failed with "No such file or directory").
+      PathCchCanonicalizeEx(dest->data(), dest->size(), wstr_buf, PATHCCH_ALLOW_LONG_PATHS);
+#else
       PathCchCanonicalizeEx(dest->data(), dest->size(), wstr_buf, PATHCCH_ENSURE_IS_EXTENDED_LENGTH_PATH);
+#endif
     if (SUCCEEDED(hr))
     {
       dest->resize(std::wcslen(dest->data()));
@@ -1118,12 +1124,14 @@ std::FILE* FileSystem::OpenCFile(const char* filename, const char* mode, Error* 
     if (err != 0)
     {
 #ifdef _UWP
-      // Blocked outside the sandbox (e.g. USB drives): go through the broker.
+      // Blocked outside the sandbox (e.g. USB drives): go through the broker; keep its error when it fails too.
       if ((fp = UWPOpenBrokeredCFile(wfilename.c_str(), mode, error)) != nullptr)
         return fp;
-#endif
+      return nullptr;
+#else
       Error::SetErrno(error, err);
       return nullptr;
+#endif
     }
 
     return fp;
@@ -2183,11 +2191,16 @@ bool FileSystem::CreateDirectory(const char* Path, bool Recursive, Error* error)
       if (Path[i] == '\\' || Path[i] == '/')
       {
         const std::string_view ppath(Path, i);
-        const BOOL result = CreateDirectoryW(GetWin32Path(ppath).c_str(), nullptr);
+        const std::wstring wppath = GetWin32Path(ppath);
+        const BOOL result = CreateDirectoryW(wppath.c_str(), nullptr);
         if (!result)
         {
           lastError = GetLastError();
-          if (lastError != ERROR_ALREADY_EXISTS) // fine, continue to next path segment
+          // GV: on Xbox the broker answers "access denied" for a drive root (D:) or a folder that is already
+          // there: carry on when it exists.
+          const DWORD pattrs = (lastError == ERROR_ALREADY_EXISTS) ? 0 : GetFileAttributesW(wppath.c_str());
+          if (lastError != ERROR_ALREADY_EXISTS && (ppath.size() > 2 || ppath.empty() || ppath.back() != ':') &&
+              (pattrs == INVALID_FILE_ATTRIBUTES || !(pattrs & FILE_ATTRIBUTE_DIRECTORY)))
           {
             Error::SetWin32(error, "CreateDirectoryW() failed: ", lastError);
             return false;

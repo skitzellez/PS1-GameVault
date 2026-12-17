@@ -75,3 +75,9 @@ private:
   DWORD(WINAPI* m_xinput_set_state)(DWORD, XINPUT_VIBRATION*) = nullptr;
   DWORD(WINAPI* m_xinput_get_capabilities)(DWORD, DWORD, XINPUT_CAPABILITIES*) = nullptr;
 };
+
+#ifdef _UWP
+// GV test hook: pad 0 buttons (XINPUT_GAMEPAD_* bits) held as if pressed by hand.
+void GVSetTestButtons(u16 buttons);
+u16 GVGetTestButtons();
+#endif
