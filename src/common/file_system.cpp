@@ -60,6 +60,7 @@ Log_SetChannel(FileSystem);
 #define CreateDirectoryW(path, sa) CreateDirectoryFromAppW(path, sa)
 #define DeleteFileW DeleteFileFromAppW
 #define RemoveDirectoryW RemoveDirectoryFromAppW
+#define CopyFileW CopyFileFromAppW
 #define GetFileAttributesW(path) WrappedGetFileAttributesW(path)
 #define MoveFileExW(oldp, newp, flags) WrappedMoveFileExW(oldp, newp, flags)
 #define FindFirstFileW(path, wfd) FindFirstFileExFromAppW(path, FindExInfoBasic, wfd, FindExSearchNameMatch, nullptr, 0)

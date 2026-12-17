@@ -154,6 +154,9 @@ private:
   static AsyncOpProgressCallback* s_async_op_progress = nullptr;
 
   static bool is_running_on_xbox;
+
+  // GV: set when a launcher (Game Vault) started a game with launchOnExit=: closing that game returns to it.
+  static std::atomic_bool s_exit_when_game_closes{false};
   } // namespace WinRTHost
 
 // if the program is running on an Xbox console, set Xbox specific options
@@ -246,6 +249,18 @@ bool WinRTHost::InitializeConfig()
 
   EmuFolders::LoadConfig(*s_base_settings_interface.get());
   EmuFolders::EnsureFoldersExist();
+
+  // GV: free PS1 BIOS so games start with no BIOS hunting. A real BIOS in the same folder always wins
+  // (the engine ranks OpenBIOS last).
+  {
+    const std::string openbios_dst = Path::Combine(EmuFolders::Bios, "openbios.bin");
+    const std::string openbios_src = Path::Combine(EmuFolders::Resources, "openbios.bin");
+    if (!FileSystem::FileExists(openbios_dst.c_str()) && FileSystem::FileExists(openbios_src.c_str()))
+    {
+      if (!FileSystem::CopyFilePath(openbios_src.c_str(), openbios_dst.c_str(), false))
+        WARNING_LOG("Could not copy OpenBIOS to {}", openbios_dst);
+    }
+  }
 
 
   return true;
@@ -662,6 +677,9 @@ void Host::OnSystemResumed()
 
 void Host::OnSystemDestroyed()
 {
+  // GV: game closed after a launcher started it: leave the app so launchOnExit takes the player back.
+  if (WinRTHost::s_exit_when_game_closes.load(std::memory_order_acquire))
+    WinRTHost::s_running.store(false, std::memory_order_release);
 }
 
 void Host::OnIdleStateChanged()
@@ -1028,22 +1046,25 @@ struct App : implements<App, IFrameworkViewSource, IFrameworkView>
         // parse command line string
         if (arg.Name() == winrt::hstring(L"cmd"))
         {
+          // GV: take the whole value as the path (the old parser dropped the spaces in file names).
           std::string argVal = winrt::to_string(arg.Value());
 
-          // Strip the executable from the cmd argument
+          // Strip an executable name in front, as other launchers send it.
           if (argVal.rfind("duckstation.exe", 0) == 0)
-          {
-            argVal = argVal.substr(16, argVal.length());
-          }
+            argVal = argVal.substr(std::min<size_t>(16, argVal.size()));
 
-          std::istringstream iss(argVal);
-          std::string s;
-
-          // Maintain slashes while reading the quotes
-          while (iss >> std::quoted(s, '"', (char)0))
+          // Trim spaces and one pair of surrounding quotes.
+          while (!argVal.empty() && (argVal.front() == ' ' || argVal.back() == ' '))
           {
-            filePath << s;
+            if (argVal.front() == ' ')
+              argVal.erase(0, 1);
+            else
+              argVal.pop_back();
           }
+          if (argVal.size() >= 2 && argVal.front() == '"' && argVal.back() == '"')
+            argVal = argVal.substr(1, argVal.size() - 2);
+
+          filePath << argVal;
         }
         else if (arg.Name() == winrt::hstring(L"launchOnExit"))
         {
@@ -1058,7 +1079,16 @@ struct App : implements<App, IFrameworkViewSource, IFrameworkView>
     {
       SystemBootParameters params;
       params.filename = gamePath;
+      WinRTHost::s_exit_when_game_closes.store(!m_launchOnExit.empty(), std::memory_order_release);
       Host::RunOnCPUThread([params = std::move(params)]() mutable {
+        // A new launch while a game runs: close the old one first (without leaving the app).
+        if (::System::IsValid())
+        {
+          const bool exit_flag = WinRTHost::s_exit_when_game_closes.exchange(false);
+          ::System::ShutdownSystem(g_settings.save_state_on_exit);
+          WinRTHost::s_exit_when_game_closes.store(exit_flag);
+        }
+
         Error error;
         if (!::System::BootSystem(std::move(params), &error))
           Host::ReportErrorAsync("Failed to start game", error.GetDescription());
