@@ -33,6 +33,7 @@
 #include "util/imgui_manager.h"
 #include "util/ini_settings_interface.h"
 #include "util/input_manager.h"
+#include "util/input_source.h"
 #include "util/platform_misc.h"
 #include "IconsFontAwesome5.h"
 #include "IconsPromptFont.h"
@@ -354,7 +355,10 @@ void WinRTHost::CPUThreadEntryPoint()
 
     // input source setup must happen on emu thread
     Error startup_error;
-    if (!::System::Internal::ProcessStartup(&startup_error))
+    // GV: CPUThreadInitialize loads the settings and creates the input sources (pads). Without it the
+    // menu has no controller until a game boots.
+    if (!::System::Internal::ProcessStartup(&startup_error) ||
+        !::System::Internal::CPUThreadInitialize(&startup_error))
     {
       ERROR_LOG("ProcessStartup() failed: {}", startup_error.GetDescription());
       s_running.store(false, std::memory_order_release);
@@ -383,6 +387,7 @@ void WinRTHost::CPUThreadEntryPoint()
     Host::ReleaseGPUDevice();
     Host::ReleaseRenderWindow();
 
+    ::System::Internal::CPUThreadShutdown();
     ::System::Internal::ProcessShutdown();
 }
 
@@ -1125,6 +1130,92 @@ struct App : implements<App, IFrameworkViewSource, IFrameworkView>
 
     // the rest of initialization happens on the CPU thread.
     WinRTHost::StartCPUThread();
+
+    {
+      const auto b = window.Bounds();
+      const auto vb = ViewManagement::ApplicationView::GetForCurrentView().VisibleBounds();
+      INFO_LOG("GV window {}x{} at {},{}; visible {}x{} at {},{}", b.Width, b.Height, b.X, b.Y, vb.Width, vb.Height,
+               vb.X, vb.Y);
+    }
+
+    // GV test hook: LocalState\gv_input.txt plays pad presses for console tests from the PC, through the same
+    // input path as a real XInput pad 0. Lines: "wait <ms>" or "press <button> [hold ms]"
+    // "down <button>" / "up <button>" hold and release (for combos such as l3+r3).
+    // Buttons: up down left right start back l3 r3 lb rb a b x y. Read once and deleted.
+    {
+      const std::string input_file = Path::Combine(EmuFolders::DataRoot, "gv_input.txt");
+      if (std::optional<std::string> script = FileSystem::ReadFileToString(input_file.c_str()); script.has_value())
+      {
+        ::DeleteFileW(StringUtil::UTF8StringToWideString(input_file).c_str());
+        std::thread([script = std::move(*script)]() {
+          static constexpr const char* names[] = {"up", "down", "left", "right", "start", "back", "l3", "r3",
+                                                  "lb", "rb",  "a",    "b",    "x",     "y"};
+          static constexpr GenericInputBinding generic[] = {
+            GenericInputBinding::DPadUp, GenericInputBinding::DPadDown, GenericInputBinding::DPadLeft,
+            GenericInputBinding::DPadRight, GenericInputBinding::Start, GenericInputBinding::Select,
+            GenericInputBinding::L3, GenericInputBinding::R3, GenericInputBinding::L1, GenericInputBinding::R1,
+            GenericInputBinding::Cross, GenericInputBinding::Circle, GenericInputBinding::Square,
+            GenericInputBinding::Triangle};
+          std::istringstream lines(script);
+          std::string cmd;
+          while (lines >> cmd && WinRTHost::s_running.load())
+          {
+            if (cmd == "wait")
+            {
+              u32 ms = 0;
+              lines >> ms;
+              std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+            }
+            else if (cmd == "down" || cmd == "up")
+            {
+              std::string button;
+              lines >> button;
+              u32 index = 0;
+              while (index < std::size(names) && button != names[index])
+                index++;
+              if (index == std::size(names))
+                continue;
+              INFO_LOG("GV input: {} {}", cmd, button);
+              const InputBindingKey key =
+                InputSource::MakeGenericControllerButtonKey(InputSourceType::XInput, 0, static_cast<s32>(index));
+              const GenericInputBinding gen = generic[index];
+              const float value = (cmd == "down") ? 1.0f : 0.0f;
+              Host::RunOnCPUThread([key, gen, value]() { InputManager::InvokeEvents(key, value, gen); });
+              std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            }
+            else if (cmd == "press")
+            {
+              std::string button;
+              lines >> button;
+              u32 index = 0;
+              while (index < std::size(names) && button != names[index])
+                index++;
+              if (index == std::size(names))
+              {
+                WARNING_LOG("GV input: unknown button {}", button);
+                continue;
+              }
+              u32 hold = 120;
+              if (lines.peek() == ' ')
+              {
+                std::string rest;
+                std::getline(lines, rest);
+                if (!rest.empty())
+                  hold = static_cast<u32>(std::max(1, std::atoi(rest.c_str())));
+              }
+              INFO_LOG("GV input: press {} ({} ms)", button, hold);
+              const InputBindingKey key = InputSource::MakeGenericControllerButtonKey(InputSourceType::XInput, 0, static_cast<s32>(index));
+              const GenericInputBinding gen = generic[index];
+              Host::RunOnCPUThread([key, gen]() { InputManager::InvokeEvents(key, 1.0f, gen); });
+              std::this_thread::sleep_for(std::chrono::milliseconds(hold));
+              Host::RunOnCPUThread([key, gen]() { InputManager::InvokeEvents(key, 0.0f, gen); });
+              std::this_thread::sleep_for(std::chrono::milliseconds(150));
+            }
+          }
+          INFO_LOG("GV input: script done");
+        }).detach();
+      }
+    }
 
     // GV test hook: LocalState\gv_boot.txt holds a game path (first line); it is read once and deleted.
     {

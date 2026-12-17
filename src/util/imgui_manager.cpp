@@ -618,6 +618,26 @@ ImFont* ImGuiManager::AddFixedFont(float size)
                                                     static_cast<int>(s_fixed_font_data.size()), size, &cfg, nullptr);
 }
 
+#ifdef _UWP
+// GV: Font Awesome range plus the icons that stand in for colour emoji on Xbox (see IconsEmoji.h).
+static const ImWchar* GetUWPFontAwesomeRange()
+{
+  static std::vector<ImWchar> range;
+  if (range.empty())
+  {
+    range.assign(std::begin(FA_ICON_RANGE), std::end(FA_ICON_RANGE) - 2);
+    for (const ImWchar cp : {0xf026, 0xf028, 0xf05a, 0xf09c, 0xf111, 0xf6a9})
+    {
+      range.push_back(cp == 0xf026 ? 0xf026 : cp);
+      range.push_back(cp == 0xf026 ? 0xf028 : cp);
+    }
+    range.push_back(0);
+    range.push_back(0);
+  }
+  return range.data();
+}
+#endif
+
 bool ImGuiManager::AddIconFonts(float size)
 {
   {
@@ -629,7 +649,12 @@ bool ImGuiManager::AddIconFonts(float size)
     cfg.FontDataOwnedByAtlas = false;
 
     if (!ImGui::GetIO().Fonts->AddFontFromMemoryTTF(
-          s_icon_fa_font_data.data(), static_cast<int>(s_icon_fa_font_data.size()), size * 0.75f, &cfg, FA_ICON_RANGE))
+          s_icon_fa_font_data.data(), static_cast<int>(s_icon_fa_font_data.size()), size * 0.75f, &cfg,
+#ifdef _UWP
+          GetUWPFontAwesomeRange()))
+#else
+          FA_ICON_RANGE))
+#endif
       [[unlikely]]
     {
       return false;

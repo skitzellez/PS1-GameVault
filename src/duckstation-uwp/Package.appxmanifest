@@ -10,7 +10,7 @@
   <Identity
     Name="GamerDad.GameVaultPS1"
     Publisher="CN=GamerDad"
-    Version="1.0.0.0" />
+    Version="1.0.5.0" />
 
   <mp:PhoneIdentity PhoneProductId="bb968db0-325f-4b61-8490-33630267b894" PhonePublisherId="00000000-0000-0000-0000-000000000000"/>
 

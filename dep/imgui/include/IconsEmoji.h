@@ -3,6 +3,31 @@
 
 #pragma once
 
+#ifdef _UWP
+// GV: no colour emoji font on Xbox (needs lunasvg): use the matching Font Awesome icons.
+#define ICON_EMOJI_WARNING "\xef\x81\xb1"
+#define ICON_EMOJI_OPTICAL_DISK "\xef\x94\x9f"
+#define ICON_EMOJI_FLOPPY_DISK "\xef\x83\x87"
+#define ICON_EMOJI_INFORMATION "\xef\x81\x9a"
+#define ICON_EMOJI_FAST_FORWARD "\xef\x81\x90"
+#define ICON_EMOJI_FAST_REVERSE "\xef\x81\x8a"
+#define ICON_EMOJI_RECORD "\xef\x84\x91"
+#define ICON_EMOJI_PAUSE "\xef\x81\x8c"
+#define ICON_EMOJI_CAMERA "\xef\x80\xb0"
+#define ICON_EMOJI_CAMERA_WITH_FLASH "\xef\x80\xb0"
+#define ICON_EMOJI_MOVIE_CAMERA "\xef\x80\xbd"
+#define ICON_EMOJI_MOUSE "\xef\xa3\x8c"
+#define ICON_EMOJI_MUTED_SPEAKER "\xef\x9a\xa9"
+#define ICON_EMOJI_LOW_VOLUME_SPEAKER "\xef\x80\xa6"
+#define ICON_EMOJI_MEDIUM_VOLUME_SPEAKER "\xef\x80\xa7"
+#define ICON_EMOJI_HIGH_VOLUME_SPEAKER "\xef\x80\xa8"
+#define ICON_EMOJI_FILE_FOLDER "\xef\x81\xbb"
+#define ICON_EMOJI_OPEN_THE_FOLDER "\xef\x81\xbc"
+#define ICON_EMOJI_MAGNIFIYING_GLASS_TILTED_LEFT "\xef\x80\x82"
+#define ICON_EMOJI_LOCKED "\xef\x80\xa3"
+#define ICON_EMOJI_UNLOCKED "\xef\x82\x9c"
+#else
+
 // To generate: "<your emoji>".encode("utf-8") in Python 3.
 // List to use: https://www.freecodecamp.org/news/all-emojis-emoji-list-for-copy-and-paste/
 
@@ -27,3 +52,5 @@
 #define ICON_EMOJI_MAGNIFIYING_GLASS_TILTED_LEFT "\xf0\x9f\x94\x8d"
 #define ICON_EMOJI_LOCKED "\xf0\x9f\x94\x92"
 #define ICON_EMOJI_UNLOCKED "\xf0\x9f\x94\x93"
+
+#endif

@@ -210,11 +210,22 @@ void XInputSource::Shutdown()
 
 void XInputSource::PollEvents()
 {
+#ifdef _UWP
+  // GV: Xbox sends no device-change messages, so look for pads that (re)connect about once a second.
+  static u32 s_scan_counter = 0;
+  const bool scan_disconnected = ((++s_scan_counter % 60u) == 0u);
+#endif
+
   for (u32 i = 0; i < NUM_CONTROLLERS; i++)
   {
     const bool was_connected = m_controllers[i].connected;
+#ifdef _UWP
+    if (!was_connected && !scan_disconnected)
+      continue;
+#else
     if (!was_connected)
       continue;
+#endif
 
     XINPUT_STATE new_state;
     DWORD result = m_xinput_get_state(i, &new_state);
@@ -228,7 +239,7 @@ void XInputSource::PollEvents()
     }
     else
     {
-      if (result != ERROR_DEVICE_NOT_CONNECTED)
+      if (result != ERROR_DEVICE_NOT_CONNECTED && was_connected)
         WARNING_LOG("XInputGetState({}) failed: 0x{:08X} / 0x{:08X}", i, result, GetLastError());
 
       if (was_connected)
@@ -484,6 +495,15 @@ void XInputSource::CheckForStateChanges(u32 index, const XINPUT_STATE& new_state
   const u16 new_button_bits = ngp.wButtons;
   if (old_button_bits != new_button_bits)
   {
+#ifdef _UWP
+    // GV: first presses go to the log, to check pads on console from the PC.
+    static u32 s_logged_presses = 0;
+    if (s_logged_presses < 40)
+    {
+      s_logged_presses++;
+      INFO_LOG("GV pad {}: buttons 0x{:04X}", index, new_button_bits);
+    }
+#endif
     for (u32 button = 0; button < NUM_BUTTONS; button++)
     {
       const u16 button_mask = s_button_masks[button];
