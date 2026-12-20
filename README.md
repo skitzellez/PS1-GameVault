@@ -2,7 +2,7 @@
   <img src="https://raw.githubusercontent.com/skitzellez/xbox-game-vault/main/GameVault/art/logo-banner.png" alt="Game Vault" width="720">
 </p>
 
-<h3 align="center">Game Vault · PS1</h3>
+<h3 align="center">DuckStation for Game Vault</h3>
 
 <p align="center">
   <b>PlayStation games on your Xbox, with the controller.</b><br>
@@ -23,12 +23,12 @@
 <!-- gv-buttons:end -->
 
 <p align="center">
-  <img src="src/duckstation-uwp/Assets/SplashScreen.scale-200.png" alt="Game Vault · PS1" width="520">
+  <img src="src/duckstation-uwp/Assets/SplashScreen.scale-200.png" alt="DuckStation for Game Vault" width="520">
 </p>
 
 ## 🎮 What it is
 
-Game Vault · PS1 is built from [DuckStation](https://github.com/stenzek/duckstation) by Stenzek, using its code from up to
+DuckStation for Game Vault is built from [DuckStation](https://github.com/stenzek/duckstation) by Stenzek, using its code from up to
 31 August 2024, which is GPL-3.0, through the Xbox port [DuckStation-UWP](https://github.com/izzy2fancy/duckstation-uwp).
 Game Vault sends your PlayStation games to it by itself.
 
@@ -104,7 +104,7 @@ Game Vault is one launcher plus emulators built to work with it. **Install [Game
 | [Flycast for Game Vault](https://github.com/skitzellez/Flycast-GameVault) | Sega NAOMI, NAOMI 2 and Atomiswave arcade | Xbox Series X&#124;S |
 | [RetroArch for Game Vault](https://github.com/skitzellez/RetroArch-GameVault) | PlayStation, Dreamcast, arcade, classic consoles and computers (80+ systems) | Xbox Series X&#124;S, Android |
 | [PPSSPP for Game Vault](https://github.com/skitzellez/PPSSPP-GameVault) | PSP | Xbox Series X&#124;S |
-| [**Game Vault · PS1**](https://github.com/skitzellez/PS1-GameVault) 📍 *you are here* | PlayStation | Xbox Series X&#124;S |
+| [**DuckStation for Game Vault**](https://github.com/skitzellez/PS1-GameVault) 📍 *you are here* | PlayStation | Xbox Series X&#124;S |
 | [Game Vault · Ymir](https://github.com/skitzellez/Ymir-GameVault) | Sega Saturn | Xbox Series X&#124;S |
 | [Game Vault · Azahar](https://github.com/skitzellez/Azahar-GameVault) | Nintendo 3DS | Xbox Series X&#124;S |
 | [Game Vault · Ikemen GO](https://github.com/skitzellez/IkemenGO-GameVault) | MUGEN fighting games | Xbox Series X&#124;S |

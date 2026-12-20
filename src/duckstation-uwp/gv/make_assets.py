@@ -1,6 +1,6 @@
 # Copyright (c) 2026 Skitzelles - part of Game Vault, https://github.com/skitzellez/xbox-game-vault
-# Renders Game Vault · PS1's tile and splash images: Game Vault's blue cartridge logo (gv/gamevault-logo-src.png, from
-# Game Vault's own package art) with "PS1" in Orbitron (gv/Orbitron.ttf, SIL Open Font License), on Game Vault's dark
+# Renders DuckStation for Game Vault's tile and splash images: Game Vault's blue cartridge logo (gv/gamevault-logo-src.png, from
+# Game Vault's own package art) with "DuckStation" in Orbitron (gv/Orbitron.ttf, SIL Open Font License), on Game Vault's dark
 # blue background. Output: ../Assets/*.png (the names the manifest uses). Needs Pillow. Rerun only when art changes.
 import math, os
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
@@ -46,7 +46,7 @@ def background(w, h, cx, cy):
 
 
 def label(text, size):
-    # "PS1": white to Game Vault blue, with a soft blue glow
+    # the name: white to Game Vault blue, with a soft blue glow
     font = ImageFont.truetype(font_path, size)
     l, t, r, b = font.getbbox(text)
     w, h = r - l + size // 2, b - t + size // 2
@@ -70,7 +70,7 @@ def tile(w, h, layout, scale=1.0):
     if layout == 'wide':
         ls = int(h * 0.62 * scale)
         lg = logo.resize((int(logo.width * ls / logo.height), ls), Image.LANCZOS)
-        tx = label('PS1', int(h * 0.36 * scale))
+        tx = label('DuckStation', int(h * 0.145 * scale))
         gap = int(h * 0.06)
         total = lg.width + gap + tx.width
         x0 = (w - total) // 2
@@ -80,7 +80,7 @@ def tile(w, h, layout, scale=1.0):
     else:
         ls = int(h * 0.50 * scale)
         lg = logo.resize((int(logo.width * ls / logo.height), ls), Image.LANCZOS)
-        tx = label('PS1', int(h * 0.20 * scale))
+        tx = label('DuckStation', int(h * 0.105 * scale))
         total = lg.height + tx.height
         y0 = (h - total) // 2 - int(h * 0.02)
         img = background(w, h, w // 2, y0 + lg.height // 2)

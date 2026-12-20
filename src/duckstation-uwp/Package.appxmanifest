@@ -10,12 +10,12 @@
   <Identity
     Name="GamerDad.GameVaultPS1"
     Publisher="CN=GamerDad"
-    Version="1.0.11.0" />
+    Version="1.0.12.0" />
 
   <mp:PhoneIdentity PhoneProductId="bb968db0-325f-4b61-8490-33630267b894" PhonePublisherId="00000000-0000-0000-0000-000000000000"/>
 
   <Properties>
-    <DisplayName>Game Vault · PS1</DisplayName>
+    <DisplayName>DuckStation for Game Vault</DisplayName>
     <PublisherDisplayName>Game Vault</PublisherDisplayName>
     <Logo>Assets\StoreLogo.png</Logo>
   </Properties>
@@ -33,7 +33,7 @@
       Executable="$targetnametoken$.exe"
       EntryPoint="duckstation_uwp.App">
       <uap:VisualElements
-        DisplayName="Game Vault · PS1"
+        DisplayName="DuckStation for Game Vault"
         Square150x150Logo="Assets\Square150x150Logo.png"
         Square44x44Logo="Assets\Square44x44Logo.png"
         Description="PlayStation emulator for Game Vault, based on the GPL DuckStation and DuckStation-UWP code"
